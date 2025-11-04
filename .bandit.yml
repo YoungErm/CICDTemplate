@@ -1,0 +1,15 @@
+# Bandit 安全检查配置
+# 排除测试目录和虚拟环境
+exclude_dirs:
+  - /tests/
+  - /venv/
+  - /.venv/
+  - /build/
+  - /dist/
+
+# 跳过的测试
+skips:
+  # B101: 使用 assert 语句（在测试中常用）
+  - B101
+  # B601: paramiko 调用检查（shell=True 参数）
+  - B601

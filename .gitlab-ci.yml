@@ -1,0 +1,220 @@
+stages:
+  - install
+  - static-analysis
+  - test
+  - deploy
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+# 全局缓存配置
+.global_cache: &global_cache
+  key: ${CI_COMMIT_REF_SLUG}
+  paths:
+    - .cache/pip
+    - .pre-commit
+
+# 默认缓存
+cache:
+  <<: *global_cache
+  policy: pull-push
+
+default:
+  image:
+      name: nvcr.io/nvidia/pytorch:25.10-py3
+      pull_policy: if-not-present
+
+# ==================== 安装阶段 ====================
+install:dependencies:
+  stage: install
+  script:
+    - pip config set global.index-url https://mirrors.ustc.edu.cn/pypi/simple
+    - pip install --upgrade pip
+    - pip install -r requirements.txt
+    - pip install pre-commit
+    - pre-commit install-hooks
+  cache:
+    <<: *global_cache
+    policy: push # <--- 这个 'cache' 块已经正确地保存了 .cache/pip 和 .pre-commit
+  # --- 清理 ---
+  # 我移除了这里的 'artifacts:' 块。
+  # 'cache:' 已经将这些文件传递给后续阶段，
+  # 'artifacts:' 会不必要地再次上传它们，这会拖慢流水线。
+  # --- 结束清理 ---
+  tags:
+    - python
+
+# ==================== 静态分析阶段 ====================
+static-analysis:
+  stage: static-analysis
+  needs: ["install:dependencies"]
+  script:
+    # 检查相对于 master 分支变更的文件（排除已删除的文件）
+    - |
+      if [ "$CI_COMMIT_BRANCH" != "master" ] && [ "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" = "master" ]; then
+        echo "检查相对于 master 的变更文件..."
+        CHANGED_FILES=$(git diff --diff-filter=d --name-only origin/master...HEAD)
+        if [ -n "$CHANGED_FILES" ]; then
+          echo "变更的文件列表:"
+          echo "$CHANGED_FILES"
+          pre-commit run --files $CHANGED_FILES
+        else
+          echo "没有检测到变更的文件，运行全部检查"
+          pre-commit run --all-files
+        fi
+      else
+        echo "在 master 分支或非 MR，运行全部检查"
+        pre-commit run --all-files
+      fi
+  cache:
+    <<: *global_cache
+    policy: pull
+  allow_failure: false
+  tags:
+    - python
+
+# ==================== 测试阶段 ====================
+test:project_a:
+  stage: test
+  needs: ["install:dependencies"]
+  script:
+    - python -m pytest tests/test_project_a/ -v --cov=project_a --cov-report=term --cov-report=html:coverage_project_a --cov-report=xml:coverage_project_a/coverage.xml
+  coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
+  artifacts:
+    paths:
+      - coverage_project_a/
+    expire_in: 1 week
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage_project_a/coverage.xml
+  cache:
+    <<: *global_cache
+    policy: pull
+  tags:
+    - python
+
+test:project_b:
+  stage: test
+  needs: ["install:dependencies"]
+  script:
+    - python -m pytest tests/test_project_b/ -v --cov=project_b --cov-report=term --cov-report=html:coverage_project_b --cov-report=xml:coverage_project_b/coverage.xml
+  coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
+  artifacts:
+    paths:
+      - coverage_project_b/
+    expire_in: 1 week
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage_project_b/coverage.xml
+  cache:
+    <<: *global_cache
+    policy: pull
+  tags:
+    - python
+
+test:all:
+  stage: test
+  needs: ["install:dependencies"]
+  script:
+    - python -m pytest tests/ -v --cov=. --cov-report=term --cov-report=html:coverage_all --cov-report=xml
+  coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
+  artifacts:
+    paths:
+      - coverage_all/
+      - coverage.xml
+    expire_in: 1 week
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+  cache:
+    <<: *global_cache
+    policy: pull
+  tags:
+    - python
+
+# ==================== 部署阶段 ====================
+deploy:package:
+  stage: deploy
+  needs: ["install:dependencies"]
+  script:
+    - echo "Building package..."
+    - pip install build
+    - python -m build
+    - echo "生成的文件列表:"
+    - ls -lh dist/
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 month
+  cache:
+    <<: *global_cache
+    policy: pull
+
+  # --- VVVV 关键修复 VVVV ---
+  # 将 'only: - master' 替换为 'rules:'
+  # 这确保了打包作业在 'master' 分支 和 'tag' 上都会运行
+  # 这样 'deploy:release' 作业才能在 'tag' 上找到它需要的 'dist/' 产物
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "master"'
+    - if: '$CI_COMMIT_TAG'
+  # --- ^^^^ 关键修复 ^^^^ ---
+
+  tags:
+    - python
+
+deploy:release:
+  stage: deploy
+  image: registry.gitlab.com/gitlab-org/release-cli:latest
+  variables:
+    CHECK_FOR_UPDATES: "false"
+  needs:
+    # 这个 'needs' 现在可以 100% 确定
+    # 'deploy:package' 作业在 'tag' 上已经成功运行
+    - job: "deploy:package"
+      artifacts: true
+
+  rules:
+    - if: '$CI_COMMIT_TAG' # 只在 Tag 上自动运行
+      when: always
+    - when: never         # 在所有其他情况（包括 master）下都不运行
+
+  tags:
+    - python
+
+  script: |
+    echo "Release Tag: $CI_COMMIT_TAG"
+
+    cat > release-notes.md << EOF
+    ## 📦 Release $CI_COMMIT_TAG
+
+    ### 📋 基本信息
+    - **分支**: ${CI_COMMIT_BRANCH}
+    - **提交**: ${CI_COMMIT_SHORT_SHA}
+    - **提交者**: ${GITLAB_USER_NAME}
+    - **时间**: ${CI_COMMIT_TIMESTAMP}
+
+    ### 📝 变更内容
+    (来自提交: ${CI_COMMIT_TITLE})
+    <pre>
+    ${CI_COMMIT_MESSAGE}
+    </pre>
+
+    ### 🔗 相关链接
+    - [查看代码](${CI_PROJECT_URL}/-/tree/${CI_COMMIT_SHA})
+    - [查看提交](${CI_PROJECT_URL}/-/commit/${CI_COMMIT_SHA})
+    - [CI Pipeline](${CI_PIPELINE_URL})
+    EOF
+
+    PKG_DOWNLOAD_URL="${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_REF_NAME}/download?job=deploy:package"
+    PKG_BROWSE_URL="${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_REF_NAME}/browse/dist/?job=deploy:package"
+
+    echo "Creating GitLab Release..."
+    release-cli create \
+            --name "Release $CI_COMMIT_TAG" \
+            --tag-name "$CI_COMMIT_TAG" \
+            --description "release-notes.md" \
+            --assets-link "{\"name\":\"📦 下载构建产物 (whl, tar.gz)\",\"url\":\"${PKG_DOWNLOAD_URL}\",\"link_type\":\"package\"}" \
+            --assets-link "{\"name\":\"📂 浏览构建产物\",\"url\":\"${PKG_BROWSE_URL}\",\"link_type\":\"other\"}"

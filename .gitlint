@@ -1,0 +1,41 @@
+# GitLint 配置文件
+# 用于检查 Git 提交信息格式
+
+[general]
+# 忽略合并提交
+ignore=body-is-missing
+
+# 忽略某些提交
+ignore-merge-commits=true
+ignore-revert-commits=true
+ignore-fixup-commits=true
+ignore-squash-commits=true
+
+# 配置规则
+[title-max-length]
+line-length=72
+
+[title-must-not-contain-word]
+# 标题中不应包含的词
+words=wip,WIP
+
+[title-match-regex]
+# 提交信息格式: <type>(<scope>): <subject>
+regex=^(feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert)(\(.+\))?: .+
+
+[body-max-line-length]
+line-length=120
+
+[body-min-length]
+min-length=0
+
+[body-is-missing]
+# 允许没有 body
+ignore-merge-commits=true
+
+[body-first-line-empty]
+# body 的第一行应该为空
+
+[ignore-by-title]
+# 根据标题忽略某些提交
+regex=^(Merge|Revert|Initial commit)
